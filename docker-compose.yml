@@ -1,0 +1,81 @@
+# docker-compose.yml  (BASE)
+
+name: ${PROJECT_NAME:-gitlabstack}
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION:-latest}
+    container_name: gitlab
+    restart: unless-stopped
+    hostname: "${GITLAB_HOSTNAME}"
+    environment:
+      TZ: "${TZ:-UTC}"
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://${GITLAB_HOSTNAME}'
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT}
+
+        # Configure GitLab Docker Registry
+        registry_external_url 'http://${GITLAB_HOSTNAME}:${GITLAB_REGISTRY_PORT}'
+        gitlab_rails['lfs_enabled'] = true
+        gitlab_rails['registry_enabled'] = true
+        gitlab_rails['registry_host'] = "${GITLAB_HOSTNAME}"
+        gitlab_rails['registry_port'] = "${GITLAB_REGISTRY_PORT}"
+
+        # Disable HTTPS (for now; front with a reverse proxy later)
+        nginx['listen_https'] = false
+        gitlab_rails['listen_https'] = false
+
+        # Timezone inside GitLab
+        gitlab_rails['time_zone'] = '${GITLAB_TIMEZONE:-UTC}'
+
+        # Root password from Docker secret
+        gitlab_rails['initial_root_password'] = File.read('/run/secrets/gitlab_root_password').strip
+
+        # enable options for importing your project.
+        gitlab_rails['import_sources'] = [
+          'github', 'bitbucket', 'gitlab', 'google_code',
+          'fogbugz', 'git', 'gitlab_project'
+        ]
+
+    ports:
+      - "${GITLAB_HTTP_PORT}:80"        # GitLab HTTP
+      - "${GITLAB_SSH_PORT}:22"        # GitLab SSH
+      - "${GITLAB_REGISTRY_PORT}:5001" # Docker Registry (inside container: 5001)
+
+    volumes:
+      # GitLab config, logs & data (bind mounts for easy backup & inspection)
+      - ./gitlab/config:/etc/gitlab
+      - ./gitlab/logs:/var/log/gitlab
+      - ./gitlab/data:/var/opt/gitlab
+
+    # Attach Docker secrets
+    secrets:
+      - gitlab_root_password
+
+    # Healthcheck
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/-/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+    # Docker logging options (to avoid huge container logs)
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    networks:
+      - gitlab_net
+
+# Declare the secrets (files under ./secrets)
+secrets:
+  gitlab_root_password:
+    file: ./secrets/gitlab_root_password.txt
+
+# Dedicated network for GitLab stack
+networks:
+  gitlab_net:
+    driver: bridge
